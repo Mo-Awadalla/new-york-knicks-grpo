@@ -95,13 +95,12 @@ warm-start arms.
 
 ## Adaptive continuation
 
-`scripts/run_adaptive_grpo.py` runs scan, train, and gate rounds from a fixed
-parent adapter. It reads the parent path from
-`artifacts/exp2_ablations/artifacts/ablation_qv_r8_3shot/adapter_best` and writes
-its own artifacts directory:
+`scripts/run_adaptive_grpo.py` runs scan, train, and gate rounds from the
+adapter directory given by `--parent` and writes its artifacts to `--out`:
 
 ```
-python -m scripts.run_adaptive_grpo --out artifacts/adaptive_rounds --rounds 4
+python -m scripts.run_adaptive_grpo --out artifacts/adaptive_rounds \
+  --parent artifacts/exp2_qv_r8_3shot --rounds 4
 ```
 
 Rounds are kept only if greedy validation gains no new error and the sampled
@@ -153,7 +152,8 @@ Two scored files were not kept in the repository. Reference 59603890 scored
 `scripts/diagnose_adaptive_grpo.py` reproduces the error analysis:
 
 ```
-python -m scripts.diagnose_adaptive_grpo --out artifacts/diagnostics --phase sweep
+python -m scripts.diagnose_adaptive_grpo --out artifacts/diagnostics \
+  --run artifacts/adaptive_rounds --phase sweep
 ```
 
 It samples eight completions per training question, classifies the first false

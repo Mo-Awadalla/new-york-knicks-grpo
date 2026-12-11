@@ -215,11 +215,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--batch', type=int, default=64, choices=(32, 64))
+    ap.add_argument('--run', type=Path, default=ROOT, help='Adaptive run directory holding result.json')
     ap.add_argument('--phase', choices=('all', 'prefill', 'orders', 'sweep'), default='all')
     args = ap.parse_args()
     dest = args.out
     dest.mkdir(parents=True, exist_ok=True)
-    retained = json.loads((ROOT/'result.json').read_text())['retained_adapter']
+    retained = json.loads((args.run/'result.json').read_text())['retained_adapter']
     train = run.load_csv('data/train.csv')
     validation = run.load_csv('data/validation.csv')
     test_expressions = {r['expression'] for r in run.load_csv('data/test.csv')}

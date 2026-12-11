@@ -223,18 +223,20 @@ def write_json(path, value):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--parent", type=Path, default=INCUMBENT,
+                    help="Adapter directory containing manifest.json, best_val.json and adapter_best")
     ap.add_argument("--rounds", type=int, choices=(4, 5), default=4)
     ap.add_argument("--baseline-run", type=Path, help="Reuse a compatible recorded baseline gate")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     train_path, val_path = "data/train.csv", "data/validation.csv"
-    manifest = json.loads((INCUMBENT / "manifest.json").read_text())
+    manifest = json.loads((args.parent / "manifest.json").read_text())
     hashes = {path: sha256_file(path) for path in (train_path, val_path)}
     if hashes != {train_path: manifest["train_csv_sha256"], val_path: manifest["val_csv_sha256"]}:
         raise ValueError("The supplied splits must match the incumbent's dataset hashes")
     train, validation = load_csv(train_path), load_csv(val_path)
     scan_rows, gate_rows = panels(train, validation)
-    adapter = str(INCUMBENT / "adapter_best")
+    adapter = str(args.parent / "adapter_best")
     policy, tokenizer, device, n = load_model_and_tokenizer(adapter_path=adapter)
     if device == "cpu":
         raise RuntimeError("A local accelerator is required for this bounded experiment")
@@ -257,7 +259,7 @@ def main():
         parent = json.loads((args.baseline_run / "baseline.json").read_text())
     else:
         parent = evaluate(policy, tokenizer, device, validation, gate_rows, prompts)
-    saved = json.loads((INCUMBENT / "best_val.json").read_text())["predictions"]
+    saved = json.loads((args.parent / "best_val.json").read_text())["predictions"]
     assert [(p["id"], p["prediction"]) for p in parent["greedy"]] == [(p["id"], p["prediction"]) for p in saved]
     write_json(args.out / "baseline.json", parent)
     print("Baseline:", parent["greedy_summary"], parent["sample_summary"], flush=True)
