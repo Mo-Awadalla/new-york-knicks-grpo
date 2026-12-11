@@ -1,0 +1,18 @@
+{
+  "id": "moawadalla/knicks-p2-sft-warmstart-001",
+  "title": "knicks-p2-sft-warmstart-001",
+  "code_file": "knicks_p2_sft_warmstart_001.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "keywords": [],
+  "dataset_sources": [],
+  "kernel_sources": [],
+  "competition_sources": [
+    "nyu-dl-f26-project-2"
+  ],
+  "model_sources": []
+}
