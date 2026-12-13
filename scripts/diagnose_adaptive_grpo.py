@@ -123,6 +123,8 @@ def sweep(model, tokenizer, device, train, dest, batch):
     rows_per_batch = batch // 8
     kinds, places, product_rows, product_errors, visible, scores = Counter(), Counter(), {}, Counter(), set(), Counter()
     arithmetic_columns = Counter()
+    by_family = {}
+    target_errors, subtraction_deltas = Counter(), Counter()
     total = Counter()
     limits = {r["id"]: r for r in train}
     start = time.monotonic()
@@ -142,11 +144,26 @@ def sweep(model, tokenizer, device, train, dest, batch):
             total["correct"] += r["correct"]
             total["truncated"] += r["truncated"]
             total["correct_inconsistent"] += r["correct"] and not r["consistent"]
+            expression = limits[r["id"]]["expression"]
+            family = run.template_of(expression)
+            if family not in by_family:
+                by_family[family] = Counter(n=0, correct=0, correct_inconsistent=0)
+            counts = by_family[family]
+            counts["n"] += 1
+            counts["correct"] += r["correct"]
+            counts["correct_inconsistent"] += r["correct"] and not r["consistent"]
             if r["correct"] and r["consistent"]:
                 continue
             error = first_arithmetic_error(r["completion"])
             kind = error["kind"] if error else "no_false_equation_detected"
             kinds[("correct_inconsistent" if r["correct"] else "wrong_final", kind)] += 1
+            if family == run.TARGET and not r["correct"]:
+                target_errors[kind] += 1
+                if kind == "subtraction":
+                    a, b, c = map(int, re.findall(r"\d+", expression))
+                    subtraction_deltas[str(abs(error["delta"]))] += 1
+                    subtraction_deltas["no_borrow"] += not error["carry_or_borrow_out_of"]
+                    subtraction_deltas["correct_operands"] += error["operands"] == [a * b, c]
             if error is None:
                 continue
             if error.get("place") is not None:
@@ -165,6 +182,8 @@ def sweep(model, tokenizer, device, train, dest, batch):
             print(f"Sweep: {offset + len(chunk)}/{len(ordered)} rows in {time.monotonic()-start:.0f}s", flush=True)
     assert len(scores) == 1800 and total['n'] == 14400
     result = dict(totals=dict(total), distribution=dict(Counter(scores.values())),
+                  by_family=by_family, multiply_subtract_errors=target_errors,
+                  multiply_subtract_subtractions=subtraction_deltas,
                   failure_classes={f"{outcome}:{kind}": n for (outcome, kind), n in kinds.items()},
                   place_value_shifts=dict(places), arithmetic_columns=dict(arithmetic_columns), affected_trace_rows=len(visible),
                   worst_rows=[dict(id=i, expression=limits[i]["expression"], correct=k) for i, k in sorted(scores.items(), key=lambda item: item[1]) if k < 8],
@@ -215,12 +234,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--batch', type=int, default=64, choices=(32, 64))
-    ap.add_argument('--run', type=Path, default=ROOT, help='Adaptive run directory holding result.json')
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument('--run', type=Path, default=ROOT, help='Adaptive run directory holding result.json')
+    source.add_argument('--adapter', type=Path, help='Use a packaged LoRA checkpoint directly')
     ap.add_argument('--phase', choices=('all', 'prefill', 'orders', 'sweep'), default='all')
     args = ap.parse_args()
     dest = args.out
     dest.mkdir(parents=True, exist_ok=True)
-    retained = json.loads((args.run/'result.json').read_text())['retained_adapter']
+    retained = str(args.adapter) if args.adapter else json.loads((args.run/'result.json').read_text())['retained_adapter']
     train = run.load_csv('data/train.csv')
     validation = run.load_csv('data/validation.csv')
     test_expressions = {r['expression'] for r in run.load_csv('data/test.csv')}

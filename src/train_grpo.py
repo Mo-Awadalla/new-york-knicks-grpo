@@ -43,7 +43,7 @@ from src.lora_configs import (
     patch_peft_torchao_guard,
 )
 from src.parser import has_canonical_format, parse_final_answer, trace_is_consistent
-from src.prompts import PROMPT_TEMPLATES, build_messages
+from src.prompts import DEFAULT_PROMPT, PROMPT_TEMPLATES, build_messages
 
 
 def set_seed(seed: int) -> None:
@@ -418,7 +418,7 @@ def main() -> None:
     ap.add_argument("--sample_submission", default="data/sample_submission.csv")
     ap.add_argument("--out_dir", default="artifacts/run_default")
     ap.add_argument("--lora_preset", default="all7_attn1_mlp2", choices=list(LORA_PRESETS))
-    ap.add_argument("--prompt_name", default="fewshot_decomp", choices=list(PROMPT_TEMPLATES))
+    ap.add_argument("--prompt_name", default=DEFAULT_PROMPT, choices=list(PROMPT_TEMPLATES))
     ap.add_argument("--loss_type", default="dr_grpo", choices=["starter", "dr_grpo"])
     ap.add_argument("--reward_mode", default="starter", choices=["starter", "binary", "format_strict", "concise_bonus", "trace_verified"])
     ap.add_argument("--group_size", type=int, default=8)

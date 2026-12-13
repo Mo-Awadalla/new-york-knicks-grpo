@@ -122,22 +122,22 @@ def token_credit(rows, records, comp, tokenizer):
     return adv.to(comp.device), dict(step_credit_tokens=dict(nonzero_by_slot))
 
 
-def main(out):
+def main(out, control_dir=CONTROL):
     out.mkdir(parents=True, exist_ok=False)
     start = time.monotonic()
-    config = json.loads((CONTROL/'config.json').read_text())
+    config = json.loads((control_dir/'config.json').read_text())
     for path, digest in config['data_sha256'].items():
         assert run.sha256_file(path) == digest
     train = {r['id']:r for r in run.load_csv('data/train.csv')}
     val = run.load_csv('data/validation.csv')
     by_id = {**train, **{r['id']:r for r in val}}
     panels = {k:[by_id[i] for i in ids] for k,ids in config['panel_ids'].items()}
-    log = [json.loads(s) for s in (CONTROL/'updates.jsonl').read_text().splitlines()]
+    log = [json.loads(s) for s in (control_dir/'updates.jsonl').read_text().splitlines()]
     assert len(log) == 8 and all(r['applied'] and set(r['ids']) <= set(config['train_weights']) for r in log)
     model,tok,device,n = run.load_model_and_tokenizer(adapter_path=config['parent'])
     assert n == 540672 and device == config['device'] and device != 'cpu'
     assert config['panel_seed_bases'] == control.PANEL_SEEDS and config['lr'] == run.LR and config['temperature'] == run.TEMPERATURE
-    run.write_json(out/'protocol.json',dict(control=str(CONTROL),parent=config['parent'],rows=[r['ids'] for r in log],
+    run.write_json(out/'protocol.json',dict(control=str(control_dir),parent=config['parent'],rows=[r['ids'] for r in log],
                    train_seed=config['train_seed'],seed_bases=control.PANEL_SEEDS,holdout_min_gain=control.MIN_HOLDOUT_GAIN,
                    design='center outcomes within each attempted semantic step, .5 weight per step and final, KL unchanged',
                    early_stop='skip full sampled validation if an earlier gate fails'))
@@ -162,9 +162,9 @@ def main(out):
             signal+=sum(v for k,v in result['step_credit_tokens'].items() if k!=FINAL)
             print(f'Update {index+1}/8 applied={result["applied"]}, nonzero step-token credits={result["step_credit_tokens"]}',flush=True)
     if device=='mps': torch.mps.empty_cache()
-    parent={'greedy':json.loads((CONTROL/'parent/greedy.json').read_text())}; candidate={}
+    parent={'greedy':json.loads((control_dir/'parent/greedy.json').read_text())}; candidate={}
     for k in panels:
-        parent[k]=json.loads((CONTROL/'parent'/f'{k}.json').read_text())['summary']
+        parent[k]=json.loads((control_dir/'parent'/f'{k}.json').read_text())['summary']
     candidate['greedy']=run.evaluate_rows(model,tok,val,run.PROMPT,max_new_tokens=128,batch_size=64)['predictions']
     run.write_json(out/'greedy.json',candidate['greedy'])
     print('Greedy:',sum(r['correct'] for r in candidate['greedy']),'/ 300',flush=True)
@@ -186,4 +186,8 @@ def main(out):
 
 
 if __name__=='__main__':
-    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--out',type=Path,required=True); main(ap.parse_args().out)
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--control', type=Path, default=CONTROL, help='Grounded continuation output directory')
+    args = ap.parse_args()
+    main(args.out, args.control)

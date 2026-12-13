@@ -35,7 +35,7 @@ python3 src/train_grpo.py \
     --sample_submission data/sample_submission.csv \
     --out_dir "${OUT_DIR}" \
     --lora_preset "${LORA_PRESET:-all7_attn1_mlp2}" \
-    --prompt_name "${PROMPT_NAME:-fewshot_decomp}" \
+    --prompt_name "${PROMPT_NAME:-chat_3shot_split}" \
     --loss_type "${LOSS_TYPE:-dr_grpo}" \
     --reward_mode "${REWARD_MODE:-concise_bonus}" \
     --group_size "${GROUP_SIZE:-8}" \

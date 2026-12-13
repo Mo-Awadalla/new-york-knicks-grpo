@@ -157,26 +157,30 @@ def acceptance(parent, candidate, *, panel_names=PANEL_SEEDS):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", required=True, type=Path)
-    out = ap.parse_args().out
+    ap.add_argument("--parent", type=Path, default=run.INCUMBENT, help="Initial training directory with manifest.json")
+    ap.add_argument("--run", type=Path, default=PARENT_RUN, help="Adaptive run with result.json and retained_replay.json")
+    ap.add_argument("--scan", type=Path, default=SCAN, help="Training diagnostics sweep.json")
+    args = ap.parse_args()
+    out = args.out
     out.mkdir(parents=True, exist_ok=False)
     start = time.monotonic()
     train_path = "data/train.csv"
     val_path = "data/validation.csv"
-    manifest = json.loads((run.INCUMBENT / "manifest.json").read_text())
+    manifest = json.loads((args.parent / "manifest.json").read_text())
     assert run.sha256_file(train_path) == manifest["train_csv_sha256"]
     assert run.sha256_file(val_path) == manifest["val_csv_sha256"]
     train = run.load_csv(train_path)
     validation = sorted(run.load_csv(val_path), key=lambda r: (run.template_of(r["expression"]), r["id"]))
-    scan = json.loads(SCAN.read_text())
+    scan = json.loads(args.scan.read_text())
     train_on, holdout, weights, excluded_ids = partition(train, scan)
     assert len(train_on) + len(holdout) + len(excluded_ids) == 89
     assert not ({r["expression"] for r in train_on} & {r["expression"] for r in holdout + validation})
     panel_rows = dict(continuation_train=train_on, continuation_holdout=holdout, validation=validation)
-    run_result = json.loads((PARENT_RUN / "result.json").read_text())
+    run_result = json.loads((args.run / "result.json").read_text())
     parent_path = run_result["retained_adapter"]
     model, tok, device, n = run.load_model_and_tokenizer(adapter_path=parent_path)
     assert n == 540672 and device != "cpu"
-    config = dict(parent=parent_path, scan=str(SCAN), scan_hash=run.sha256_file(str(SCAN)),
+    config = dict(parent=parent_path, scan=str(args.scan), scan_hash=run.sha256_file(str(args.scan)),
                   data_sha256={train_path: manifest["train_csv_sha256"], val_path: manifest["val_csv_sha256"]},
                   device=device, trainable_parameters=n, prompt=run.PROMPT, temperature=run.TEMPERATURE,
                   samples_per_row=run.GROUP_SIZE, train_sample_cap=run.TRAIN_CAP, greedy_cap=run.EVAL_CAP,
@@ -192,7 +196,7 @@ def main():
     for folder in folders.values():
         folder.mkdir()
     parent, candidate = {}, {}
-    saved = json.loads((PARENT_RUN / "retained_replay.json").read_text())["predictions"]
+    saved = json.loads((args.run / "retained_replay.json").read_text())["predictions"]
     assert {r["id"]: (r["expression"], r["gold"]) for r in saved} == {r["id"]: (r["expression"], int(r["answer"])) for r in validation}
     assert len(saved) == 300 and sum(r["correct"] for r in saved) == 299
     parent["greedy"] = saved

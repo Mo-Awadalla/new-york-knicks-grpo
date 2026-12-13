@@ -1,384 +1,358 @@
 \documentclass[11pt]{article}
 \usepackage[a4paper,margin=2.4cm]{geometry}
-\usepackage{booktabs}
-\usepackage{graphicx}
-\usepackage{amsmath}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,booktabs,graphicx,amsmath}
 \usepackage[hidelinks]{hyperref}
 \setlength{\parskip}{2pt}
 \newcommand{\code}[1]{\texttt{\detokenize{#1}}}
 
 \title{Arithmetic reasoning with LoRA and GRPO on Qwen2.5-0.5B-Instruct}
-\author{Team New York Knicks: Mohamed Awadalla\\
-Kaggle team id 17513360\\
-Repository: \texttt{ADD PUBLIC REPOSITORY URL}}
-\date{11 December 2026}
+\author{Mohamed Awadalla \\ The New York Knicks, Kaggle team 17513360 \\
+\small\url{https://github.com/Mo-Awadalla/new-york-knicks-grpo}}
+\date{13 December 2026}
 
 \begin{document}
 \maketitle
 
 \section{Overview and findings}
 
-This report covers the NYU Deep Learning Fall 2026 Project 2 competition
-(nyu-dl-f26-project-2). The task is exact-match integer arithmetic on 600 test
-questions, answered by a frozen Qwen2.5-0.5B-Instruct model with at most
-1{,}000{,}000 trained LoRA parameters and GRPO training on the supplied
-1{,}800 training questions.
+We adapted Qwen2.5-0.5B-Instruct~\cite{qwen} to answer integer arithmetic
+questions for NYU Deep Learning Project 2~\cite{comp}. After four rounds of
+adaptive training, the model answered 299 of 300 validation questions correctly
+and scored 177 of 180 on the public Kaggle leaderboard. That gives us 99.67\%
+validation accuracy and 98.33\% public accuracy. We trained 540,672 parameters
+under a limit of one million. Kaggle has not yet released the score on the
+420 private questions.
 
-The submitted system scores 0.98333 on the public leaderboard, which is
-177 of 180 public questions. The same checkpoint scores 299 of 300 on
-validation. The private score is not visible during the competition.
+The largest gain came before training. Replacing a plain instruction with
+three worked examples raised the frozen model from 114 to 252 correct answers.
+With those same examples, training raised the score to 298. Four more rounds
+corrected one validation error without improving the public score. Our
+implementation of the starter configuration scored 154 with the plain prompt.
+The three-shot frozen model is the better comparison for measuring the effect
+of training because it uses the same prompt as the trained model.
 
-The frozen base model answers 252 of 300 validation questions with the final
-three-shot prompt, and 114 of 300 with a plain prompt. Our reproduction of the
-supplied starter GRPO configuration reaches 154 of 300. Three training changes
-produced the final candidates. Dr. GRPO with rank 8 on the query and value
-projections reached 298 of 300 validation and 177 public. Moving the adapter to
-all seven linear projections at 964{,}608 parameters reached 299 validation and
-176 public. A gated adaptive continuation raised the first adapter from 298 to
-299 validation with no new greedy error and also scored 177 public.
+Two-digit multiplication followed by subtraction accounted for one sixth of
+the training questions but 197 of 253 mistakes in 14,400 sampled completions.
+In 88 cases, the first false equation was a subtraction. The model had written
+both operands correctly in 87 of them.
 
-Five submitted checkpoints scored 175 to 177 public. Validation accuracy of 298
-to 299 mapped to 175 to 177 public every time, so a validation gain of one
-question did not predict a public gain.
+\section{Data and evaluation}
 
-The diagnostics are the part of this work we consider most useful. A sweep of
-14{,}400 sampled completions over the training split shows that 197 of 253
-errors fall in one expression family, multiply then subtract. The rule-following
-experiment shows that the model copies a supplied wrong partial product into its
-next line in 128 of 128 trials, and recovers the correct final answer in 15 of
-those 128. That result rules out the hypothesis that the written work has no effect on the answer.
+The training, validation and test splits contain 1,800, 300 and 600 questions,
+respectively. Each has equal numbers of easy, medium and hard questions:
+600 per level in training, 100 in validation and 200 in test. Six expression
+templates occur equally often within each split. No exact expression occurs in
+two splits. Only training rows supplied gradient updates. We used validation for
+model selection, so the selected score is not an independent estimate of
+performance on unseen questions.
 
-\section{Data, constraints, and inference contract}
-
-Each split contains 300 questions per difficulty level. The training split has
-1{,}800 questions, validation has 300, and test has 600. Six expression
-templates appear in every split, for example \code{N * N - N} and
-\code{(N - N) * N}. No exact expression appears in more than one split.
-
-The rules allow training on \code{train.csv} only. They require GRPO and permit
-an optional supervised warm start that uses only the supplied questions and
-answers. Inference must be one greedy completion per question with at most 128
-new tokens, one fixed prompt, and one fixed parser, with no calculator, solver,
-reranker, or ensemble. We follow that contract in every reported number.
-
-The parser reads the last non-empty line and accepts only the form
-\code{FINAL: <integer>}. A response without that line counts as wrong, and the
-submission writes \code{-999999} in that case. No submitted file contained that
-value.
+Every submission uses one fixed prompt, one greedy completion per expression
+and a limit of 128 new tokens. Neither row ID nor difficulty enters the prompt.
+The parser accepts an integer after \code{FINAL:} on the last nonempty line.
+It records a missing answer as \code{-999999} and counts it as wrong. We do
+not check arithmetic, retry, vote or combine models at test time. The sampled
+experiments below are for training and offline analysis only.
 
 \section{Method}
 
-\subsection{Prompt}
+\subsection{Prompt and adapter}
 
-The final prompt is a three-shot chat template. The examples are the
-\code{36 + 7 * 8} and \code{(43 - 17) * 6} items from the competition
-description and the training row \code{train_0112}, which is
-\code{34 * 73 - 22 = 2460}. Each example shows partial products, their sum, and
-the final subtraction. The prompt contains no row id and no difficulty label.
+We used short sequences of equations as a scratchpad~\cite{scratchpad,arith}.
+The first two examples, \code{36 + 7 * 8} and \code{(43 - 17) * 6}, come from
+the competition description. The third, \code{34 * 73 - 22}, is training row
+\code{train_0112}. It demonstrates the two partial products, their sum and the
+final subtraction. The system message asks the model to split multi-digit
+multiplication into tens and ones and finish with a separate answer line.
 
-\subsection{LoRA configuration}
+We froze the base weights. We applied low-rank adaptation (LoRA)~\cite{lora} to
+\code{q_proj} and \code{v_proj} in all 24 layers at rank 8, $\alpha=16$, with
+no bias or dropout. The two all-projection alternatives also target the key,
+output, gate, up and down projections. With attention rank 1 and MLP rank 2 the
+adapter has 964,608 parameters; with ranks 4 and 1 it has 955,392. In each
+case $\alpha$ is twice the corresponding rank.
 
-The final adapter is rank 8 with alpha 16 on \code{q\_proj} and \code{v\_proj}
-of all 24 layers, which is 540{,}672 trainable parameters. Two capacity variants
-were trained for comparison. One targets all seven linear projections with rank
-2 on the MLP blocks and rank 1 on attention, which is 964{,}608 parameters. The
-other uses rank 4 on attention and rank 1 on the MLP blocks, which is 955{,}392
-parameters. The base weights stay frozen in every run; the adapters load as
-float16 on the MPS device and as float32 parameters under CUDA autocast.
+\subsection{Starter and Dr.\ GRPO}
 
-\subsection{Dr. GRPO objective}
+We implemented the starter settings described by the competition~\cite{comp}:
+groups of four completions, a 64-token training cap and rewards of 1 for a
+correct answer, 0.1 for a parsed wrong answer and 0 otherwise. We set the
+Kullback-Leibler penalty coefficient to 0.04 and trained for two epochs with
+one update per batch. The starter uses
+Group Relative Policy Optimization (GRPO)~\cite{grpo}. It centers and scales
+rewards within each group and divides each sequence loss by its length.
 
-Training samples eight completions per question at temperature 0.8. Rewards are
-1.0 for a correct final answer, 0.1 for a formatted but incorrect answer, and
-0.0 for an unparsable answer, plus 0.05 for a concise canonical trace. The
-advantage subtracts the group mean without dividing by the group standard
-deviation, which is the Dr.~GRPO variant. The loss uses a clipped sequence ratio
-with a token mask that stops at the first end-of-sequence token, and a KL term
-with coefficient 0.01 against the frozen base. Training uses two epochs, group
-size 8, eight prompts per step, 96-token completions, and a learning rate of
-$5\times10^{-5}$ with cosine decay and 5 percent warmup.
+In the main run we instead used Dr.\ GRPO~\cite{drgrpo}. For reward $r_i$ in a
+group of size $G$, the advantage is $A_i=r_i-\frac1G\sum_j r_j$. We do not
+divide by the group standard deviation. We sum token losses through the first
+end-of-sequence token and divide by the number of completions times the fixed
+training cap of 96. Each token has the same weight regardless of answer length.
+We clip the ratio of new to old token probabilities between 0.80 and 1.28.
+We reduced the penalty coefficient to 0.01.
 
-\subsection{Compute}
+A canonical answer has exactly one \code{FINAL:} marker and a valid last line.
+For $L$ generated tokens, a correct canonical answer earns
+$1+0.05(1-L/96)$. Other correct answers earn 0.95. An incorrect canonical answer
+earns 0.1 and other errors earn zero. This small length bonus rewards brevity
+only after correctness, without prescribing the intermediate equations.
 
-Training ran on Kaggle Tesla T4 GPUs, one run per card, with two runs per
-kernel. Diagnostics ran on an Apple M1 Pro through MPS. The rank 8 run took
-7{,}059 seconds. The attention-heavy run took 9{,}063 seconds. The two supervised
-warm-start runs took 4{,}509 and 4{,}136 seconds. The gated continuation took
-1{,}141 seconds on MPS. The training-reward curve for the rank 8 run appears in
-Figure~\ref{fig:curve}.
+We used seed 42, eight prompts per batch, eight samples per prompt at
+temperature 0.8 and two updates per batch. Each of two epochs oversampled hard
+questions by a factor of 1.35. AdamW used a peak learning rate of
+$5\times10^{-5}$, 5\% warmup and cosine decay. Validation first reached 298 at
+rollout step 320 and stayed there through step 502. We saved the latest tied
+best checkpoint.
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=0.78\linewidth]{figures/exp2_training_curves.png}
-\caption{Left, mean training reward per rollout step. Right, rollout accuracy and greedy validation accuracy, logged every
-40 rollout steps. The validation score reaches 298 of 300 and stays there.}
+\includegraphics[width=0.93\linewidth]{figures/exp2_training_curves.png}
+\caption{Main rank-8 run. Left: mean reward per rollout batch and its 20-step
+moving average. Reward can exceed 1 because of the length bonus. Right:
+sampled training accuracy and greedy validation accuracy, evaluated initially,
+every 40 batches and at the end.}
 \label{fig:curve}
 \end{figure}
 
-\section{Results}
+\subsection{Adaptive continuation}
 
-Table~\ref{tab:runs} lists every run that produced a validation score. Public
-scores exist only for submitted files.
+We continued the main adapter for four rounds, each starting from the last
+accepted checkpoint. In each round we sampled eight completions on each of 64
+training questions: 39 multiply-subtract rows and five from each other family.
+Rows with both right and wrong answers received four times the sampling weight
+of other rows. Each round made eight updates on two prompts per update at a
+learning rate of $7.5\times10^{-6}$ after two warmup steps. A correct final
+answer earned 1 if the written equations were also correct and agreed with the
+final answer, and 0.5 otherwise. Wrong answers earned zero.
 
-\begin{table}[t]
+We rejected a round if it lost a previously correct greedy validation answer,
+increased truncation, reduced accuracy or consistency counts, or changed mean
+length by more than 10\% on either evaluation panel. The sampled panel contained
+192 samples from 24 validation questions, four per family. Round 1 fixed one
+error. Round 2 brought an error back, and round 3 reduced sampled consistency.
+We restored the accepted adapter after each rejection. Round 4 passed and
+retained the 299 correct answers.
+
+\section{Results and controlled comparisons}
+
+\begin{table}[htbp]
 \centering
 \small
-\begin{tabular}{lrrrr}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
 \toprule
-Run & Adapter & Parameters & Validation & Public \\
+Run & Trainable & Easy & Medium & Hard & Total & Public & Seconds \\
 \midrule
-Frozen base, plain prompt & none & 0 & 114/300 & n/a \\
-Frozen base, three-shot & none & 0 & 252/300 & n/a \\
-Starter configuration, reproduced, plain prompt & q/v r8 & 540{,}672 & 154/300 & n/a \\
-Dr. GRPO, three-shot & q/v r8 & 540{,}672 & 298/300 & 177/180 \\
-Gated adaptive continuation & q/v r8 & 540{,}672 & 299/300 & 177/180 \\
-All-seven, three-shot & all7 & 964{,}608 & 299/300 & 176/180 \\
-All-seven, four-shot & all7 & 964{,}608 & 298/300 & 177/180 \\
-Attention rank 4, MLP rank 1 & all7 & 955{,}392 & 298/300 & 175/180 \\
-Trace-verified reward & q/v r8 & 540{,}672 & 296/300 & not submitted \\
-Supervised warm start, one epoch & q/v r8 & 540{,}672 & 173/300 & not submitted \\
-Supervised warm start, three epochs & q/v r8 & 540{,}672 & 189/300 & not submitted \\
+Frozen, plain & 0 & 78 & 34 & 2 & 114 & n/a & n/a \\
+Frozen, three-shot & 0 & 92 & 99 & 61 & 252 & n/a & n/a \\
+Frozen, four-shot & 0 & 100 & 98 & 69 & 267 & n/a & n/a \\
+Starter GRPO, plain & 540,672 & 99 & 50 & 5 & 154 & n/a & 546 \\
+Dr.\ GRPO, three-shot & 540,672 & 100 & 100 & 98 & 298 & 177 & 7,059 \\
+Adaptive round 4 & 540,672 & 100 & 100 & 99 & 299 & 177 & +1,141 \\
+\midrule
+Trace reward & 540,672 & 100 & 100 & 96 & 296 & n/a & 6,641 \\
+Attention 4, MLP 1 & 955,392 & 100 & 100 & 98 & 298 & 175 & 9,063 \\
+Attention 1, MLP 2 & 964,608 & 100 & 100 & 99 & 299 & 176 & 16,774 \\
+Same ranks, four-shot & 964,608 & 100 & 100 & 98 & 298 & 177 & 31,200 \\
+\midrule
+SFT, one epoch & 540,672 & 100 & 65 & 10 & 175 & n/a & n/a \\
+One epoch + GRPO & 540,672 & 98 & 68 & 7 & 173 & n/a & 4,509 \\
+SFT, three epochs & 540,672 & 100 & 70 & 17 & 187 & n/a & n/a \\
+Three epochs + GRPO & 540,672 & 99 & 75 & 15 & 189 & n/a & 4,136 \\
 \bottomrule
 \end{tabular}
-\caption{Validation and public results. The supervised rows report accuracy after
-GRPO; their SFT-only scores appear in Section~\ref{sec:sft}.}
+\caption{Each difficulty column gives the percentage correct on 100 questions.
+The total and public columns count correct answers out of 300 and 180.
+We report elapsed GRPO time including evaluations, without the preceding
+supervised fine-tuning (SFT) stage. We mark unsubmitted runs and stages
+without separate timings as n/a.}
 \label{tab:runs}
 \end{table}
 
-The rank 8 run answers 100 of 100 easy, 100 of 100 medium, and 98 of 100 hard
-validation questions. The gated continuation answers 100, 100, and 99. Every
-reported run has a parse rate of 1.0 and no truncated completion, with a mean of
-27.7 generated tokens against the 128-token limit.
+We used one Kaggle Tesla T4 per training run. An Apple M1 Pro ran the
+diagnostics and the 1,141 seconds of adaptive training and selection.
+The parser found valid answers on 76\% of validation rows for the plain frozen
+model. Both the main and round-4 adapters produced valid answers on all 300
+rows without truncation. They averaged 27.67 tokens per answer. The starter
+averaged 6.64 tokens and usually gave an answer without intermediate steps.
 
-\section{Controlled variations}
-\label{sec:variations}
+\paragraph{Changing only the reward.}
+We kept the main run's adapter, prompt, seed, sampling, training schedule and
+splits fixed. We replaced the length bonus with a reward
+of 1 for correct answers with verifiable work, 0.5 for other correct answers,
+0.1 for parsed errors and zero otherwise. This fixed no validation errors and
+introduced two. A false partial product carried through to a wrong answer still
+receives the same reward as any other parsed error. The reward therefore lacks
+a signal for partial progress on such cases. The comparison does not establish
+that this omission caused either regression.
 
-\subsection{LoRA placement}
+\paragraph{Changing the adapter.}
+Holding the main training recipe fixed and changing only the LoRA configuration
+to attention rank 4 and MLP rank 1 fixed one validation question and lost one.
+Public accuracy fell by two questions. The two rank-1 attention runs in
+Table~\ref{tab:runs} also changed group size, temperature and optimization
+settings. They are additional candidates, not controlled tests of rank or prompt.
 
-The all-seven adapter at 964{,}608 parameters reached 299 validation and 176
-public, one public question below the 540{,}672-parameter adapter at the same
-validation score. The attention-heavy adapter reached 298 validation and 175
-public. Changing which projections carry the update moved one or two public
-questions without lifting the public score above 177.
+\paragraph{Prompting.}
+On the frozen model, the four-shot prompt with an explicit decomposition line
+scored 267, above the three-shot prompt's 252. Splitting both operands into four
+partial products instead gave 200 with three examples and 125 with four;
+grouping the products gave 135. More intermediate steps did not consistently
+help. We retained the three-shot template for the main run because it worked
+well after adaptation, not because it won every frozen comparison.
 
-\subsection{Prompt}
+\paragraph{Changing the examples after training.}
+We kept the round-4 weights fixed and compared the original prompt with 11
+alternatives. Each candidate had to answer at least 49 of the 50 validation
+questions on multiplication followed by subtraction. We used 93 training
+questions with previous sampling errors to break ties. Two candidates
+qualified. One replaced the last example with training rows \code{train_0328}
+and \code{train_0521}. The other added \code{train_0521} to the original three.
+Both produced the same 299 correct validation answers as the original prompt.
+They changed five and six of its 600 test predictions, respectively. Both
+scored 177 of 180 on Kaggle. Across seven submissions, the public score ranged
+from 175 to 177 despite validation scores of 298 or 299.
 
-The four-shot prompt with a decomposition line in the worked example reached 298
-validation and 177 public. On the frozen base, the three-shot prompt answers 252
-questions, a four-product decomposition prompt answers 200, a grouped
-decomposition prompt answers 135, and a four-shot four-product prompt answers
-125. Prompt choice matters more than adapter capacity on the frozen model, and
-the three-shot form was the best of the five we measured.
+\paragraph{Supervised warm start.}
+The supplied labels contain answers but no traces. We supervised just
+\code{FINAL: <answer>} at $2\times10^{-4}$ on a fresh adapter, excluding 45
+training rows from both stages. After one and three epochs, respectively,
+GRPO changed accuracy by $-2$ and $+2$ questions relative to SFT alone.
+Mean validation length after GRPO was under seven tokens. On the 50
+multiply-subtract questions, the two runs got zero and two right. This result
+concerns answer-only supervision at the tested learning rate, not SFT in general.
 
-\subsection{Reward}
+\section{Where the model fails}
 
-We tested a reward that requires the written equations to be arithmetically true.
-It scores 1.0 when the final answer is correct and every line is true, 0.5 when
-the final answer is correct but a line is false, and 0.1 for any other formatted
-answer. This run reached 296 validation with no fixed question and two new
-errors, and we did not submit it.
+\subsection{Training diagnostics}
 
-The outcome has a specific cause. The reward inspects trace consistency only
-when the final answer is already correct. A trace that writes a false partial
-product and then carries it to a wrong final answer scores 0.1, the same as a
-bare wrong \code{FINAL:} line. The failure class we measured, a wrong partial
-product propagated through true arithmetic, was therefore indistinguishable
-under this reward.
+We drew eight completions per training row from round 4 at temperature 0.8,
+with a 96-token cap. Of 14,400 completions, 14,147 were correct. Eleven of
+those had inconsistent or unverifiable work. These samples measure training-set
+behavior, not generalization. We checked arithmetic only in offline analysis and
+training rewards, never to change a submission.
 
-\subsection{Supervised warm start}
-\label{sec:sft}
-
-The rules allow a warm start on the supplied questions and answers, and the
-supplied files contain no reasoning traces. We therefore supervised the answer
-line \code{FINAL: <answer>}. We trained that target for one and three epochs at
-learning rate $2\times10^{-4}$ on a fresh adapter, with 45 questions held out
-from both stages. The supervised model alone answers 175 and 187 of 300. After
-GRPO it answers 173 and 189.
-
-The completions are short. The supervised stage teaches the model to emit the
-answer with no working, and the mean completion falls to 6.6 tokens. A typical
-validation response is the single line \code{FINAL: 28}. GRPO then has no
-reasoning trace to reward, and KL divergence from the base stays between 1.8 and
-2.5 because the policy has moved far from the pretrained distribution. The
-multiply-then-subtract family scores 0 and 4 percent. Neither arm was submitted.
-
-\subsection{Gated adaptive continuation}
-
-The rank 8 adapter was trained further in four rounds of eight updates each. Each
-round sampled 64 supplied training rows, raised the sampling weight from 1 to 4
-for rows whose eight samples were mixed, and scored a reward of 1 for a correct
-final with true written arithmetic, 0.5 for a correct final with false written
-arithmetic, and 0 for a wrong final. We accepted a round only if greedy validation
-introduced no new error and the sampled panels did not lose accuracy,
-consistency, or length control. We kept rounds 1 and 4 and rolled back rounds 2
-and 3 after the checks caught a returning greedy error and a consistency loss.
-The kept checkpoint answers 299 of 300.
-
-A separate pre-registered test checked whether that gain transfers within the
-family. We split the 89 mixed multiply-then-subtract rows into 44 update rows
-and 43 held-out rows, trained eight updates on the first half, and evaluated
-both halves with fresh seeds. The candidate gained four correct samples on the
-update half and four on the held-out half, short of the pre-registered eight, and
-reintroduced one greedy error. We rejected it. A variant that assigned reward to
-individual steps reached 299 greedy but lost one sampled holdout answer and was
-also rejected.
-
-\section{Error analysis}
-
-\subsection{Training sweep}
-
-The rank 8 adapter produced eight completions for each of the 1{,}800 training
-questions at temperature 0.8, which is 14{,}400 completions. It answered
-14{,}147 correctly, and 11 correct answers carried written arithmetic that our
-checker could not verify. Table~\ref{tab:families} splits the errors by
-expression family.
-
-\begin{table}[t]
+\begin{table}[htbp]
 \centering
 \small
 \begin{tabular}{lrrr}
 \toprule
-Family & Correct & Incorrect & Correct with unverifiable work \\
+Family & Correct / sampled & Incorrect & Correct with unverifiable work \\
 \midrule
-\code{(a - b) * c} & 2{,}392/2{,}400 & 8 & 0 \\
-\code{a * b} & 2{,}391/2{,}400 & 9 & 0 \\
-\code{a * b - c} & 2{,}203/2{,}400 & 197 & 5 \\
-\code{a + b} & 2{,}388/2{,}400 & 12 & 2 \\
-\code{a + b * c} & 2{,}391/2{,}400 & 9 & 0 \\
-\code{a - b} & 2{,}382/2{,}400 & 18 & 4 \\
+\code{(a - b) * c} & 2,392/2,400 & 8 & 0 \\
+\code{a * b} & 2,391/2,400 & 9 & 0 \\
+\code{a * b - c} & 2,203/2,400 & 197 & 5 \\
+\code{a + b} & 2,388/2,400 & 12 & 2 \\
+\code{a + b * c} & 2,391/2,400 & 9 & 0 \\
+\code{a - b} & 2,382/2,400 & 18 & 4 \\
 \bottomrule
 \end{tabular}
-\caption{Sampled accuracy on the training split, eight completions per question.}
-\label{tab:families}
+\caption{Round-4 training samples. The last column is a subset of the first.}
 \end{table}
 
-Of the 197 multiply-then-subtract errors, the first false equation was a
-subtraction in 88, a multiplication in 30, an addition in 18, and a compound
-expression in 7. In 54 cases no single false equation could be verified; those
-traces can still contain a wrong operand, a skipped step, or an unsupported
-final answer.
+Among the 197 multiply-subtract errors, the first demonstrably false equation
+was subtraction in 88 cases, multiplication in 30, addition in 18 and a compound
+expression in seven. In 54, we could not identify a false equation. A locally
+true calculation can still use a wrong operand or omit a step. Of the 88
+subtractions, 37 were off by 10, 34 by 100, eight by 1 and nine by other
+amounts. Thirty-nine needed no borrowing, so a one-column error alone does not
+establish a borrowing failure.
 
-Of the 88 subtraction errors, 37 differ from the true value by 10, 34 by 100,
-8 by 1, and 9 by another amount. Thirty-nine of the 88 subtractions needed no
-borrow, so a single-column shift is not evidence of a borrow failure. In 87 of
-the 88, the model printed the correct product and the correct subtrahend, and
-the arithmetic went wrong in the subtraction itself.
+\subsection{Can partial progress improve the policy?}
 
-\subsection{Operand order}
+Of the 300 training questions in this family, 89 had a mix of correct and
+incorrect samples. We excluded two rows near a known validation failure, then
+split the other 87 into a 44-row update pool and 43 held out from this
+continuation only. All had been eligible for the original training run. A
+reward split equally between the correct sequence of intermediate steps and the
+final answer improved fresh holdout samples from 283 to 287 correct out of 344.
+This fell short of the predeclared gain of eight and brought back one greedy
+validation error. We rejected it before a complete sampled validation result was
+available. Giving credit to individual step tokens instead retained 299 greedy
+answers but scored 282/344 on the same holdout. We rejected that update too.
 
-We sampled both directions of 68 multiplication pairs, 36 unequal single-digit
-pairs and 32 two-digit by one-digit pairs near the observed failures, excluding
-any pair whose expressions appear in the supplied splits. On the frozen model,
-\code{57 * 7} is correct in 0 of 8 samples and \code{7 * 57} in 2 of 8. On the
-rank 8 adapter the two directions score 0 of 8 and 8 of 8. This pair is the only
-large order gap left in the panel; the frozen model showed 11 such gaps and the
-rank 8 adapter shows one.
+\subsection{Representative validation traces}
 
-\subsection{Does the written work drive the answer}
+On the left, the main adapter handled a carry when it added the partial
+products. On the right, both the main adapter and round 4 wrote 4090 instead
+of 3990 in the first step. The later steps use that value consistently, so
+the final answer is 100 too large.
 
-We supplied two partial products as an assistant prefix and changed one of them
-by plus or minus 100, then sampled 16 continuations for each of four problems.
-In 128 of 128 perturbed continuations, the model's next written sum used the
-perturbed value. In 113 of 128, the final answer also followed the corrupted sum.
-In the remaining 15, the model recovered the original correct answer after the
-corrupted arithmetic.
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+\code{66 * 78 - 26} & \code{57 * 79 - 22} \\
+\midrule
+\code{66 * 70 = 4620} & \code{57 * 70 = 4090} \\
+\code{66 * 8 = 528} & \code{57 * 9 = 513} \\
+\code{4620 + 528 = 5148} & \code{4090 + 513 = 4603} \\
+\code{5148 - 26 = 5122} & \code{4603 - 22 = 4581} \\
+\code{FINAL: 5122} & \code{FINAL: 4581} \\
+\bottomrule
+\end{tabular}
+\end{center}
 
-\subsection{Representative successes and failures}
+The adaptive continuation corrected \code{48 * 64 - 67}. The main adapter
+wrote \code{3072 - 67 = 2905}. Round 4 wrote \code{3072 - 67 = 3005}.
+The trace-reward and attention-rank-4 variants both missed \code{78 * 97 - 68}
+by writing \code{78 * 90 = 6820} instead of \code{7020}.
 
-A hard question solved correctly by the rank 8 adapter:
+\subsection{Does the written work influence the answer?}
 
-\begin{quote}
-\small
-\code{66 * 78 - 26}\\
-\code{66 * 70 = 4620}\\
-\code{66 * 8 = 528}\\
-\code{4620 + 528 = 5148}\\
-\code{5148 - 26 = 5122}\\
-\code{FINAL: 5122}
-\end{quote}
+We probed operand order offline using 68 multiplication pairs absent in either
+order from the supplied splits. With eight samples in each direction, 11 pairs
+had an accuracy gap of at least four answers on the frozen model, compared to
+one on round 4. That pair was \code{57 * 7} versus \code{7 * 57}, scoring 0/8
+versus 2/8 before adaptation and 0/8 versus 8/8 after it. The panel covers
+36 single-digit pairs and 32 nearby two-digit by one-digit pairs, not a full
+multiplication table.
 
-A failure that no configuration fixed, \code{57 * 79 - 22}, where the first line
-is false and every later line is true relative to it:
+We also supplied two partial products as an assistant prefix on four diagnostic
+problems, perturbed the first by $+100$ or $-100$, and sampled 16 continuations
+per condition. All 128 perturbed continuations summed the written values
+correctly; 113 final answers followed that altered sum. All 15 recoveries of the
+original answer occurred in one condition. This shows sensitivity to supplied
+intermediate work, not that unprompted traces always describe how an answer was
+computed. Neither diagnostic supplied training data or test predictions.
 
-\begin{quote}
-\small
-\code{57 * 70 = 4090}\\
-\code{57 * 9 = 513}\\
-\code{4090 + 513 = 4603}\\
-\code{4603 - 22 = 4581}\\
-\code{FINAL: 4581}
-\end{quote}
+\section{Reproducibility and limitations}
 
-The continuation fixed \code{48 * 64 - 67}, which the rank 8 adapter answered with
-\code{3072 - 67 = 2905}. The corrected trace writes
-\code{3072 - 67 = 3005} and ends \code{FINAL: 3005}. Both capacity variants
-lose a different question, \code{78 * 97 - 68}, by writing
-\code{78 * 90 = 6820} instead of \code{7020} and then carrying that value
-correctly to \code{FINAL: 7298}.
-
-\section{Reproducibility}
-
-The submitted predictions come from the adapter recorded in the run manifest.
-The manifest stores the SHA-256 digest of \code{train.csv} and
-\code{validation.csv}, so a reviewer can confirm the splits. A fresh greedy run
-of the submitted adapter reproduced all 600 test answers exactly, and the file
-passes the checks for header, row count, identifier order, integer values, and
-absence of sentinels. The inference command is:
-
+Submission 59623779 uses the round-4 adapter. From the repository root, with
+competition files in \code{data/}, run:
 \begin{verbatim}
 python -m src.infer --input_csv data/test.csv \
-  --adapter_path <adapter> --prompt_name chat_3shot_split \
+  --adapter_path adapters/adaptive_round4 --prompt_name chat_3shot_split \
   --max_new_tokens 128 --batch_size 64 \
   --output_submission submission.csv \
   --sample_submission data/sample_submission.csv
 \end{verbatim}
+Submission 59571239 uses the same command with \code{adapters/exp2_qv_r8_3shot}.
+We reloaded each adapter and compared the resulting files with the submissions
+we downloaded from Kaggle. Both matched byte for byte. The two submissions
+differ on one of 600 rows. For submissions 59827756 and 59828001, use the
+round-4 adapter with \code{pair_0328_0521} and \code{append_0521}, respectively.
+The public scores do not tell us which submission will score highest on the
+private questions. We used the same validation set to choose prompts and checkpoints.
+A one-question gain on this set gives little evidence of a gain on new questions.
 
-The prompt name must be passed explicitly. The default argument still names a
-template that no longer exists, and relying on the default fails at startup.
-
-We used an AI coding assistant for implementation and analysis. The repository
-scripts produced every reported number, and the diagnostics run offline on the
-supplied data.
-
-\section{Limitations}
-
-The public leaderboard uses 180 questions, and the private score uses 420. We
-cannot see the private score, and we cannot attribute the difference between
-validation scores of 298 to 299 and public scores of 175 to 177 to any single
-cause. The diagnostics sample eight completions per question, so a difference of
-four correct samples on a 350-sample panel is small.
-
-We tested the answer-only warm start at one learning rate and two epoch counts.
-Lower learning rates or a few hundred steps remain untested, and the negative
-result applies to the configuration we ran.
-
-The 68-pair order panel covers the single-digit table and the neighbourhood of
-the observed failure. It does not cover the full two-digit multiplication table.
-
-\section{What we would run next}
-
-Two runs follow from the evidence. The first repeats the supervised warm start
-at $5\times10^{-5}$ for 200 steps to separate the collapse caused by the target
-from the collapse caused by the dose. The second orders training by family so
-that multiply-then-subtract rows appear last in the second epoch, and measures
-the held-out family panel with the same pre-registered check we used here.
+We used OpenAI's coding assistant~\cite{assistant} to help implement the
+experiments, analyze results and prepare the report. Only the specified adapted
+Qwen model generated the competition predictions.
 
 \begin{thebibliography}{9}
-\bibitem{lora} E.~Hu et al., LoRA: Low-Rank Adaptation of Large Language Models,
-arXiv:2106.09685, 2021.
-\bibitem{grpo} Z.~Shao et al., DeepSeekMath: Pushing the Limits of Mathematical
-Reasoning in Open Language Models, arXiv:2402.03300, 2024.
-\bibitem{r1} D.~Guo et al., DeepSeek-R1: Incentivizing Reasoning Capability in
-LLMs via Reinforcement Learning, arXiv:2501.12948, 2025.
-\bibitem{drgrpo} Z.~Liu et al., Understanding R1-Zero-Like Training: A Critical
-Perspective, arXiv:2503.14476, 2025.
-\bibitem{scratchpad} M.~Nye et al., Show Your Work: Scratchpads for Intermediate
-Computation with Language Models, arXiv:2112.00114, 2021.
-\bibitem{arith} N.~Lee et al., Teaching Arithmetic to Small Transformers,
-International Conference on Learning Representations, 2024, arXiv:2307.03381.
-\bibitem{qwen} A.~Yang et al., Qwen2.5 Technical Report, arXiv:2412.15115, 2024.
-\bibitem{comp} NYU Deep Learning Fall 2026, Project 2 competition rules,
+\bibitem{qwen} Qwen Team. Qwen2.5 Technical Report. arXiv:2412.15115, 2024.
+\bibitem{comp} NYU Deep Learning, Fall 2026. Project 2 description and rules.
 \url{https://www.kaggle.com/competitions/nyu-dl-f26-project-2/rules}.
+\bibitem{scratchpad} M.\ Nye et al. Show Your Work: Scratchpads for Intermediate
+Computation with Language Models. arXiv:2112.00114, 2021.
+\bibitem{arith} N.\ Lee et al. Teaching Arithmetic to Small Transformers.
+arXiv:2307.03381, 2023.
+\bibitem{lora} E.\ Hu et al. LoRA: Low-Rank Adaptation of Large Language Models.
+arXiv:2106.09685, 2021.
+\bibitem{grpo} Z.\ Shao et al. DeepSeekMath: Pushing the Limits of Mathematical
+Reasoning in Open Language Models. arXiv:2402.03300, 2024.
+\bibitem{drgrpo} Z.\ Liu et al. Understanding R1-Zero-Like Training: A Critical
+Perspective. arXiv:2503.20783, 2025.
+\bibitem{assistant} OpenAI. Codex, coding and analysis assistance, December 2026.
+\url{https://openai.com/codex/}.
 \end{thebibliography}
-
 \end{document}

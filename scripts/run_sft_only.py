@@ -29,6 +29,7 @@ EXCLUDED_CONFIG = Path("artifacts/grounded_continuation_20261209_174634/config.j
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--control", type=Path, default=EXCLUDED_CONFIG.parent, help="Grounded continuation output directory")
     ap.add_argument("--epochs", type=int, default=1, choices=(1, 2, 3))
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--batch_size", type=int, default=16)
@@ -40,7 +41,7 @@ def main() -> None:
     start = time.monotonic()
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
-    protocol = json.loads(EXCLUDED_CONFIG.read_text())
+    protocol = json.loads((args.control / "config.json").read_text())
     excluded = sorted(set(protocol["panel_ids"]["continuation_holdout"]) | set(protocol["excluded_ids"]))
     held_out = set(excluded)
     train_rows = [r for r in load_csv("data/train.csv") if r["id"] not in held_out]

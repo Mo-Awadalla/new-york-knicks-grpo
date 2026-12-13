@@ -1,14 +1,15 @@
 """Fixed, difficulty-agnostic prompt templates for Qwen2.5-0.5B-Instruct.
 
 Every template takes ONLY `expression` (never `id` or `difficulty`), per Rule 6.
-Multi-turn few-shot examples use ONLY competition Description examples
-(`47 + 38`, `36 + 7 * 8`, `(43 - 17) * 6`) and `train.csv` row `train_0112`
-(`34 * 73 - 22 = 2460`), verified disjoint from validation.csv and test.csv.
+Demonstrations are fixed before inference, from the competition examples or
+supplied training rows. No split files are read when building a prompt.
 """
 
 from __future__ import annotations
 
 from typing import Dict, List, Tuple
+
+DEFAULT_PROMPT = "chat_3shot_split"
 
 SYSTEM_PLAIN = (
     "You are a precise arithmetic solver. Show brief step-by-step work and end "
@@ -104,10 +105,30 @@ _FIXED_CHAT_TEMPLATES: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
     ),
 }
 
+# Fixed demonstration ablation. Each suffix names a train.csv demonstration,
+# not a prediction row. Traces are the modal correct round-4 training rollouts.
+_SPLIT = _FIXED_CHAT_TEMPLATES[DEFAULT_PROMPT][1]
+_CLEAN = _FIXED_CHAT_TEMPLATES["chat_4shot_clean"][1]
+_SHOTS = {
+    "0328": ("42 * 73 - 50", "42 * 70 = 2940\n42 * 3 = 126\n2940 + 126 = 3066\n3066 - 50 = 3016\nFINAL: 3016"),
+    "0521": ("71 * 99 - 36", "71 * 90 = 6390\n71 * 9 = 639\n6390 + 639 = 7029\n7029 - 36 = 6993\nFINAL: 6993"),
+    "0841": ("49 * 78 - 67", "49 * 70 = 3430\n49 * 8 = 392\n3430 + 392 = 3822\n3822 - 67 = 3755\nFINAL: 3755"),
+    "1248": ("51 * 69 - 78", "51 * 60 = 3060\n51 * 9 = 459\n3060 + 459 = 3519\n3519 - 78 = 3441\nFINAL: 3441"),
+}
+for _key, _turn in _SHOTS.items():
+    _FIXED_CHAT_TEMPLATES[f"append_{_key}"] = (SYSTEM_COT, [*_SPLIT, _turn])
+for _key in ("0521", "0841"):
+    _FIXED_CHAT_TEMPLATES[f"swap_{_key}"] = (SYSTEM_COT, [*_SPLIT[:-1], _SHOTS[_key]])
+    _FIXED_CHAT_TEMPLATES[f"clean_{_key}"] = (SYSTEM_COT, [*_CLEAN, _SHOTS[_key]])
+for _first, _last in (("0328", "0521"), ("0521", "0841")):
+    _FIXED_CHAT_TEMPLATES[f"pair_{_first}_{_last}"] = (
+        SYSTEM_COT, [*_SPLIT[:-1], _SHOTS[_first], _SHOTS[_last]]
+    )
+
 PROMPT_TEMPLATES: Dict[str, str] = {k: v[0] for k, v in _FIXED_CHAT_TEMPLATES.items()}
 
 
-def build_messages(expression: str, prompt_name: str = "chat_3shot_4prod") -> List[Dict[str, str]]:
+def build_messages(expression: str, prompt_name: str = DEFAULT_PROMPT) -> List[Dict[str, str]]:
     """Build fixed Qwen2.5 chat messages conditioned ONLY on `expression`."""
     if prompt_name not in _FIXED_CHAT_TEMPLATES:
         raise ValueError(f"Unknown prompt_name={prompt_name!r}; choose from {list(_FIXED_CHAT_TEMPLATES)}")

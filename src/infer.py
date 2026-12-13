@@ -29,7 +29,7 @@ if str(_ROOT) not in sys.path:
 
 from src.lora_configs import BASE_MODEL_ID, MAX_TRAINABLE_PARAMS, patch_peft_torchao_guard
 from src.parser import MISSING_ANSWER_SENTINEL, has_canonical_format, parse_final_answer, template_of
-from src.prompts import PROMPT_TEMPLATES, build_messages
+from src.prompts import DEFAULT_PROMPT, PROMPT_TEMPLATES, build_messages
 
 MAX_ALLOWED_NEW_TOKENS = 128
 
@@ -331,7 +331,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Rule-compliant greedy inference for nyu-dl-f26-project-2")
     ap.add_argument("--input_csv", required=True, help="Input CSV (validation.csv or test.csv)")
     ap.add_argument("--adapter_path", default=None, help="Path to saved PEFT LoRA adapter dir")
-    ap.add_argument("--prompt_name", default="fewshot_decomp", choices=list(PROMPT_TEMPLATES))
+    ap.add_argument("--prompt_name", default=DEFAULT_PROMPT, choices=list(PROMPT_TEMPLATES))
     ap.add_argument("--max_new_tokens", type=int, default=128)
     ap.add_argument("--batch_size", type=int, default=32)
     ap.add_argument("--output_submission", default=None, help="Path to write submission CSV")
